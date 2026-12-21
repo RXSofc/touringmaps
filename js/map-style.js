@@ -151,6 +151,13 @@ export function buildStyle() {
   add({ id: 'toll-casing', type: 'line', source: 'tollspans', layout: { 'line-join': 'round', 'line-cap': 'butt' }, paint: { 'line-color': '#141616', 'line-width': zoomWidth(8, 5, 18, 14) } });
   add({ id: 'toll-line', type: 'line', source: 'tollspans', layout: { 'line-join': 'round', 'line-cap': 'butt' }, paint: { 'line-color': '#E11D2E', 'line-width': zoomWidth(8, 2.6, 18, 8), 'line-dasharray': [1.2, 1.2] } });
 
+  // "Pilih rute": the owner's "hindari bagian ini" circle, then the candidate routes above the route line (each takes its own
+  // colour from the feature, so a row in the sheet matches its line; the selected one gets a white casing)
+  add({ id: 'avoid-fill', type: 'fill', source: 'avoidarea', paint: { 'fill-color': '#141616', 'fill-opacity': 0.12 } });
+  add({ id: 'avoid-line', type: 'line', source: 'avoidarea', layout: { 'line-join': 'round' }, paint: { 'line-color': '#141616', 'line-width': 2.5, 'line-dasharray': [2, 2] } });
+  add({ id: 'cand-casing', type: 'line', source: 'candidates', filter: ['==', ['get', 'selected'], true], layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#FFFFFF', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 6, 18, 17] } });
+  add({ id: 'cand-line', type: 'line', source: 'candidates', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 8, ['case', ['get', 'selected'], 3.5, 2.2], 18, ['case', ['get', 'selected'], 12, 7]] } });
+
   const font = [V.fontstack];
   const name = ['coalesce', ['get', 'name:latin'], ['get', 'name']];
   add({
@@ -197,6 +204,8 @@ export function buildStyle() {
       route: { type: 'geojson', data: EMPTY, lineMetrics: true },
       route2: { type: 'geojson', data: EMPTY },
       tollspans: { type: 'geojson', data: EMPTY },
+      candidates: { type: 'geojson', data: EMPTY },
+      avoidarea: { type: 'geojson', data: EMPTY },
       accuracy: { type: 'geojson', data: EMPTY }
     },
     layers
@@ -252,6 +261,7 @@ export const SKIN_OPS = [
   ['route2-casing', 'line-color', '#141616', N.void],
   ['route2-line', 'line-color', '#FFFFFF', N.cyan],
   ['toll-casing', 'line-color', '#141616', N.void],
+  ['avoid-line', 'line-color', '#141616', N.white], ['avoid-fill', 'fill-color', '#141616', N.white],
   ['toll-line', 'line-color', '#E11D2E', N.orange],
   ['route-casing', 'line-color', ROUTE_CASING, N.violet],
   ['route-line', 'line-gradient', gradient(ROUTE_STOPS), gradient(NEON_ROUTE_STOPS)],

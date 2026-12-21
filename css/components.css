@@ -601,3 +601,28 @@ button.chip--button:active { transform: translate(2px, 2px); }
 .nearby__maps { flex: 0 0 auto; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 @media (max-width: 400px) { .nearby__maps { flex: 1 1 100%; } }
 .nearby__note { margin: 0; font-size: 0.85rem; opacity: 0.75; }
+
+/* "Pilih rute" sheet */
+.ropt { display: grid; gap: var(--space-3); }
+.ropt__status { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.ropt__status[hidden] { display: none; }
+.ropt__status .btn { min-height: 44px; }
+.ropt__list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.ropt__row { background: var(--color-surface); border: 3px solid var(--color-border); border-radius: var(--radius-sm); box-shadow: 2px 2px 0 var(--color-border); overflow: hidden; }
+.ropt__row.is-selected { border-color: var(--color-text); box-shadow: 4px 4px 0 var(--color-text); }
+.ropt__pick { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 56px; padding: var(--space-3); background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ropt__swatch { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 6px; font-weight: 800; }
+.ropt__text { min-width: 0; display: grid; gap: 2px; }
+.ropt__label { overflow-wrap: anywhere; }
+.ropt__facts, .ropt__sim { font-size: 0.9rem; opacity: 0.8; }
+.ropt__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-3) var(--space-3); }
+.ropt__actions .btn { flex: 1 1 auto; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.ropt__avoid { display: grid; gap: var(--space-2); }
+.ropt__hint { margin: 0; font-size: 0.9rem; opacity: 0.8; }
+.ropt__avoid-start { min-height: 44px; }
+.ropt__sizes { display: flex; gap: var(--space-2); }
+.ropt__size { flex: 1 1 0; min-height: 56px; display: grid; place-items: center; gap: 0; padding: var(--space-2); }
+.ropt__size-km { font-size: 0.8rem; opacity: 0.8; }
+.ropt__size[aria-pressed="true"] { background: var(--color-text); color: var(--color-surface); border-color: var(--color-text); }
+.ropt__avoid-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.ropt__avoid-actions .btn { flex: 1 1 auto; min-height: 44px; }

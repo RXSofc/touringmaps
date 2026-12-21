@@ -84,6 +84,10 @@ const SHELL = [
   'js/views/roomSheet.js',
   'js/views/mapMenu.js',
   'js/views/nearbyFuelSheet.js',
+  'js/geoalg.js',
+  'js/routeoptions.js',
+  'js/route-options-config.js',
+  'js/views/routeOptionsSheet.js',
   'js/traffic.js'
 ];
 

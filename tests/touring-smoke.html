@@ -3,7 +3,8 @@
 <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/components.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/responsive.css">
 <style>html,body{height:100%;margin:0}#app{height:100%}</style>
-<script src="/vendor/leaflet/leaflet.js"></script></head><body><div id="app"></div>
+<script src="/vendor/leaflet/leaflet.js"></script>
+<script>L.Map.addInitHook(function () { window.__lmap = this; });</script></head><body><div id="app"></div><div id="toasts"></div>
 <script type="module">
 // The REAL touring screen, rooms.js and routing.js against an in-memory Firebase, a stub login and a mocked routing server.
 try {
@@ -11,6 +12,12 @@ try {
   __tree['.info'] = { connected: true, serverTimeOffset: 0 };
   (await import('/js/presence.js')).initClock();     // main.js does this in the real app
   const R = await import('/js/rooms.js');
+  // tests pin the router: osrm-demo by default, or an OpenRouteService stand-in (https://ors.test) with ?router=ors
+  const RT = (await import('/js/map-config.js')).MAP_CONFIG.routing;
+  if (new URLSearchParams(location.search).get('router') === 'ors') {
+    Object.assign(RT.providers.ors, { baseUrl: 'https://ors.test/v2/directions/driving-car/geojson', apiKey: 'test-key', minIntervalMs: 0 });
+    RT.chain.splice(0, RT.chain.length, 'ors');
+  } else { RT.providers['osrm-demo'].minIntervalMs = 0; RT.chain.splice(0, RT.chain.length, 'osrm-demo'); }
   // tests can switch the optional TomTom traffic layer on: ?trafficKey=TESTKEY
   const tk = new URLSearchParams(location.search).get('trafficKey');
   if (tk) (await import('/js/map-config.js')).MAP_CONFIG.traffic.apiKey = tk;

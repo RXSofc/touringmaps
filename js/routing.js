@@ -32,6 +32,10 @@ function mapNetError(err) {
 }
 
 const ORS_AVOID = { toll: 'tollways', motorway: 'highways', ferry: 'ferries' };
+const ORS_PREFERENCES = new Set(['fastest', 'shortest', 'recommended']);
+// what each kind of provider can do with the route-option extras; a provider entry may override it with `supports`
+const TYPE_SUPPORTS = { ors: { preference: true, avoidPolygons: true }, osrm: { preference: false, avoidPolygons: false } };
+const supportsOf = (p) => ({ preference: false, avoidPolygons: false, ...(TYPE_SUPPORTS[p.type] || {}), ...(p.supports || {}) });
 const noExclude = new Set();   // "providerId:value" whose server rejected that `exclude=` (remembered for this session)
 // Only these OSRM answers mean "I do not understand exclude=". Anything else (NoSegment, TooBig…)
 // must NOT switch the toll filter off for the rest of the session.
@@ -241,7 +245,7 @@ const ADAPTERS = {
    * understands `avoid_features`, so toll roads are left out of the search instead of only being detected.
    * Attempts: avoid everything configured, then only the first (toll), then nothing (flagged if tolled).
    */
-  async ors(p, from, to, signal, { via = [] } = {}) {
+  async ors(p, from, to, signal, { via = [], preference, avoidPolygons, radiuses } = {}) {
     const coordinates = [from, ...via, to].map((q) => [roundTo(q.longitude, 6), roundTo(q.latitude, 6)]);
     const headers = { Accept: 'application/geo+json, application/json' };
     if (p.apiKey && !/YOUR_/i.test(p.apiKey)) headers.Authorization = p.apiKey;
@@ -251,18 +255,28 @@ const ADAPTERS = {
     if (features.length > 1) ladder.push(features.slice(0, 1));
     ladder.push([]);
     const attempts = ladder.filter((a) => !a.length || !noExclude.has(`${p.id}:${a.join(',')}`));
+    const polygon = Array.isArray(avoidPolygons) && avoidPolygons.length && Array.isArray(avoidPolygons[0]) ? avoidPolygons : null;
+    const pref = ORS_PREFERENCES.has(preference) ? preference : null;
+    const radius = Array.isArray(radiuses) && radiuses.length === coordinates.length ? radiuses : null;     // ORS refuses a mismatch
 
     let firstBlocked = null;
     let sawNoRoute = false;
     for (const avoid of attempts) {
       const body = { coordinates, instructions: true, instructions_format: 'text', extra_info: ['tollways'] };
-      if (avoid.length) body.options = { avoid_features: avoid };
+      if (pref) body.preference = pref;
+      if (radius) body.radiuses = radius;
+      const options = {};
+      if (avoid.length) options.avoid_features = avoid;
+      if (polygon) options.avoid_polygons = { type: 'Polygon', coordinates: polygon };
+      if (Object.keys(options).length) body.options = options;
       let data;
       try {
         data = await fetchJson(p.baseUrl, { signal, timeoutMs: R.timeoutMs, headers, body });
       } catch (err) {
         const code = err instanceof NetError && err.kind === 'http' ? err.body?.error?.code ?? err.body?.code : null;
         if (err instanceof NetError && err.kind === 'http' && err.status === 404 && [2009, 2010].includes(code)) { sawNoRoute = true; continue; }
+        // The area to avoid was refused (too large / not supported): say so at once. Retrying or asking another provider would ignore it.
+        if (polygon && err instanceof NetError && err.kind === 'http' && err.status === 400) throw new RouteError('polygon-rejected', 'The routing service refused the area to avoid.');
         // This server does not know that avoid option (self-hosted ORS without the matching preparation): next rung.
         if (avoid.length && err instanceof NetError && err.kind === 'http' && err.status === 400) { noExclude.add(`${p.id}:${avoid.join(',')}`); continue; }
         throw err;
@@ -289,7 +303,7 @@ const ADAPTERS = {
  * @param {{latitude:number,longitude:number}} to
  * @returns {Promise<{coords:number[][], distanceMeters:number, durationSeconds:number, provider:string, providerLabel:string, isFallback:boolean}>}
  */
-export async function fetchRoute(from, to, { signal, via } = {}) {
+export async function fetchRoute(from, to, { signal, via, preference, avoidPolygons, radiuses } = {}) {
   if (!isValidPoint(from) || !isValidPoint(to)) throw new RouteError('invalid', 'Both route points need valid coordinates.');
   const stops = normalizeVia(via);
   const chain = usableProviders('routing').filter((p) => ADAPTERS[p.type]);
@@ -303,11 +317,11 @@ export async function fetchRoute(from, to, { signal, via } = {}) {
       const wait = Math.max(0, r.lastAt + (p.minIntervalMs || 0) - Date.now());
       r.lastAt = Date.now() + wait;
       if (wait) await sleep(wait, signal);
-      const result = await ADAPTERS[p.type](p, from, to, signal, { via: stops });
-      return { ...result, via: stops, provider: p.id, providerLabel: p.label, isFallback: p.id !== chain[0].id };
+      const result = await ADAPTERS[p.type](p, from, to, signal, { via: stops, preference, avoidPolygons, radiuses });
+      return { ...result, via: stops, providerSupports: supportsOf(p), provider: p.id, providerLabel: p.label, isFallback: p.id !== chain[0].id };
     } catch (raw) {
       const err = mapNetError(raw);
-      if (err.code === 'aborted' || err.code === 'no-route' || err.code === 'no-route-toll-free') throw err;
+      if (err.code === 'aborted' || err.code === 'no-route' || err.code === 'no-route-toll-free' || err.code === 'polygon-rejected') throw err;
       if (err.code === 'rate-limit') r.coolUntil = Date.now() + R.cooldownMs;
       if (!RETRY_NEXT.has(err.code)) throw err;
       lastErr = err;

@@ -124,6 +124,8 @@ export class TouringMap {
     this.routeLayer = L.layerGroup().addTo(this.map);
     this.otherRouteLayer = L.layerGroup().addTo(this.map);
     this.tollLayer = L.layerGroup().addTo(this.map);
+    this.avoidLayer = L.layerGroup().addTo(this.map);
+    this.candidateLayer = L.layerGroup().addTo(this.map);
     this.routeVisible = true;
     this.routeDim = false;
     this.routeCoords = null;
@@ -318,6 +320,23 @@ export class TouringMap {
       L.polyline(span, { color: '#141616', weight: 11, opacity: 1, lineCap: 'butt', lineJoin: 'round', interactive: false }).addTo(this.tollLayer);
       L.polyline(span, { color: '#E11D2E', weight: 6, opacity: 1, dashArray: '6 7', lineCap: 'butt', lineJoin: 'round', interactive: false }).addTo(this.tollLayer);
     }
+  }
+
+  /** The route options of the owner's "Pilih rute" sheet: [{id, coords:[lat,lng][], color}]. The one with `selectedId` is thicker, with a white casing, on top. */
+  setCandidateRoutes(list, selectedId = null) {
+    this.candidateLayer.clearLayers();
+    const items = (Array.isArray(list) ? list : []).filter((c) => c && c.id && c.color && Array.isArray(c.coords) && c.coords.length > 1);
+    const draw = (c, role, extra) => L.polyline(c.coords, { candidateId: c.id, role, lineCap: 'round', lineJoin: 'round', interactive: false, ...extra }).addTo(this.candidateLayer);
+    for (const c of items.filter((x) => x.id !== selectedId)) draw(c, 'line', { color: c.color, weight: 5, opacity: 0.95 });
+    const sel = items.find((x) => x.id === selectedId);
+    if (sel) { draw(sel, 'casing', { color: '#FFFFFF', weight: 12, opacity: 1 }); draw(sel, 'line', { color: sel.color, weight: 8, opacity: 1 }); }
+  }
+
+  /** The circle the owner wants the route to avoid: {center:{latitude,longitude}, radiusM}. null removes it. */
+  setAvoidArea(area) {
+    this.avoidLayer.clearLayers();
+    if (!area || !Number.isFinite(area.center?.latitude) || !Number.isFinite(area.center?.longitude) || !(area.radiusM > 0)) return;
+    L.circle([area.center.latitude, area.center.longitude], { radius: area.radiusM, color: '#141616', weight: 3, dashArray: '6 6', fillColor: '#141616', fillOpacity: 0.12, interactive: false }).addTo(this.avoidLayer);
   }
 
   /** The live traffic layer (see js/traffic.js). null removes it. Tiles are 512 px, so Leaflet asks for the zoom one below the map's. */

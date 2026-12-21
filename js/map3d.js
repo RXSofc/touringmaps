@@ -14,6 +14,7 @@ import { buildStyle, SKIN_OPS, SKIN_GLOW_LAYERS, LIGHT_DEFAULT, LIGHT_NEON } fro
 import { buildRiderEl, destinationEl, fuelEl, nearbyEl, viaEl, riderSignature, fixOf } from './map.js';
 import { APP } from './config.js';
 import { MotionTrack } from './motion.js';
+import { circlePolygon } from './geoalg.js';
 import { makeSnapper } from './snap.js';
 
 const V = MAP_CONFIG.vector;
@@ -111,7 +112,7 @@ export class TouringMap3D {
     this.kind = 'maplibre';
     this.handlers = handlers;
     this.riders = new Map();     // uid -> {marker, el, sig, data, track}
-    this.data = { route: EMPTY, route2: EMPTY, tollspans: EMPTY, accuracy: EMPTY };
+    this.data = { route: EMPTY, route2: EMPTY, tollspans: EMPTY, candidates: EMPTY, avoidarea: EMPTY, accuracy: EMPTY };
     this.ready = false;
     this.raf = null;
     this.followUid = null;
@@ -439,6 +440,21 @@ export class TouringMap3D {
       type: 'FeatureCollection',
       features: pieces.map((sp) => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: sp.map((c) => [c[1], c[0]]) } }))
     } : EMPTY);
+  }
+
+  /** The route options of the owner's "Pilih rute" sheet: [{id, coords:[lat,lng][], color}], the one with `selectedId` drawn thicker. */
+  setCandidateRoutes(list, selectedId = null) {
+    const items = (Array.isArray(list) ? list : []).filter((c) => c && c.id && c.color && Array.isArray(c.coords) && c.coords.length > 1);
+    this._setData('candidates', items.length ? {
+      type: 'FeatureCollection',
+      features: items.map((c) => ({ type: 'Feature', properties: { id: c.id, color: c.color, selected: c.id === selectedId }, geometry: { type: 'LineString', coordinates: c.coords.map((p) => [p[1], p[0]]) } }))
+    } : EMPTY);
+  }
+
+  /** The circle the owner wants the route to avoid: {center:{latitude,longitude}, radiusM}. null removes it. */
+  setAvoidArea(area) {
+    const valid = area && Number.isFinite(area.center?.latitude) && Number.isFinite(area.center?.longitude) && area.radiusM > 0;
+    this._setData('avoidarea', valid ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [circlePolygon(area.center, area.radiusM, 24)] } }] } : EMPTY);
   }
 
   /** The live traffic layer (see js/traffic.js): a raster source under the route. null removes it. */

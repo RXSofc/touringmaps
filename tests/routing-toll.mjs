@@ -9,6 +9,8 @@ globalThis.fetch = async (url) => {
   return { ok: step.status ? step.status < 400 : true, status: step.status || 200, headers: { get: () => 'application/json' }, json: async () => step.body, text: async () => JSON.stringify(step.body) };
 };
 const { fetchRoute, RouteManager } = await import('../js/routing.js');
+const { MAP_CONFIG } = await import('../js/map-config.js');
+MAP_CONFIG.routing.chain.splice(0, MAP_CONFIG.routing.chain.length, 'osrm-demo');   // this test is about the OSRM adapter, whatever router the owner has set up in map-config.js
 const route = (classes = [], name = 'Jalan Raya') => ({ code: 'Ok', routes: [{ distance: 1000, duration: 100, geometry: { coordinates: [[107, -6], [107.01, -6.01]] }, legs: [{ steps: [{ maneuver: { type: 'depart', location: [107, -6] }, name, distance: 1000, intersections: [{ classes }] }] }] }] });
 const A = { latitude: -6, longitude: 107 }, B = { latitude: -6.01, longitude: 107.01 };
 let n = 0; const ok = (m) => console.log('PASS', m, ++n);

@@ -11,9 +11,40 @@
 // api.openrouteservice.org is deprecated and shut down; the same keys work on api.heigit.org
 const UPSTREAM = 'https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson';
 const AVOID = new Set(['tollways', 'highways', 'ferries']);
-const MAX_BODY = 4096;
+const PREFERENCES = new Set(['fastest', 'shortest', 'recommended']);
+const MAX_BODY = 4096;                 // the largest valid body (5 points + a 40-point polygon) is ~1.8 KB
+const POLYGON_POINTS = [4, 40];        // a closed ring: 24 sides = 25 points
+const POLYGON_MAX_KM2 = 150;           // the app's largest area is a 4 km radius circle (~46 km2)
 
 const num = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+
+/** Area of a ring [lng, lat][] in km2 (flat local projection: fine for the few km this is used for). */
+function ringAreaKm2(ring) {
+  const [lng0, lat0] = ring[0], k = Math.cos((lat0 * Math.PI) / 180), m = 111194.9;
+  let sum = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const x1 = (ring[i][0] - lng0) * k * m, y1 = (ring[i][1] - lat0) * m, x2 = (ring[i + 1][0] - lng0) * k * m, y2 = (ring[i + 1][1] - lat0) * m;
+    sum += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(sum) / 2 / 1e6;
+}
+
+/** One closed Polygon ring, 4-40 valid [lng, lat] points, no holes, a limited area. Returns the clean ring or an error string. */
+function checkPolygon(poly) {
+  const err = 'options.avoid_polygons: one closed Polygon ring of 4 to 40 points and a small area';
+  if (!poly || typeof poly !== 'object' || Array.isArray(poly) || poly.type !== 'Polygon') return err;
+  if (!Array.isArray(poly.coordinates) || poly.coordinates.length !== 1 || !Array.isArray(poly.coordinates[0])) return err;
+  const ring = poly.coordinates[0];
+  if (ring.length < POLYGON_POINTS[0] || ring.length > POLYGON_POINTS[1]) return err;
+  const clean = [];
+  for (const p of ring) {
+    if (!Array.isArray(p) || p.length !== 2 || !num(p[0], -180, 180) || !num(p[1], -90, 90)) return err;
+    clean.push([p[0], p[1]]);
+  }
+  if (clean[0][0] !== clean[clean.length - 1][0] || clean[0][1] !== clean[clean.length - 1][1]) return err;
+  if (ringAreaKm2(clean) > POLYGON_MAX_KM2) return err;
+  return clean;
+}
 
 /** Returns a clean ORS body, or a string describing what is wrong. */
 export function sanitize(input) {
@@ -27,10 +58,26 @@ export function sanitize(input) {
   }
   const body = { coordinates, instructions: input.instructions !== false, instructions_format: 'text' };
   if (Array.isArray(input.extra_info)) body.extra_info = input.extra_info.filter((x) => x === 'tollways' || x === 'waytype');
+  if ('preference' in input) {
+    if (!PREFERENCES.has(input.preference)) return 'preference: fastest, shortest or recommended';
+    body.preference = input.preference;
+  }
+  const options = {};
   const avoid = input.options?.avoid_features;
   if (avoid !== undefined) {
     if (!Array.isArray(avoid) || avoid.length > 3 || !avoid.every((a) => AVOID.has(a))) return 'options.avoid_features: tollways, highways, ferries only';
-    if (avoid.length) body.options = { avoid_features: [...new Set(avoid)] };
+    if (avoid.length) options.avoid_features = [...new Set(avoid)];
+  }
+  if (input.options && input.options.avoid_polygons !== undefined) {
+    const ring = checkPolygon(input.options.avoid_polygons);
+    if (typeof ring === 'string') return ring;
+    options.avoid_polygons = { type: 'Polygon', coordinates: [ring] };
+  }
+  if (Object.keys(options).length) body.options = options;
+  if ('radiuses' in input) {
+    const r = input.radiuses;
+    if (!Array.isArray(r) || r.length !== coordinates.length || !r.every((v) => num(v, -1, 5000))) return 'radiuses: one number from -1 to 5000 per coordinate';
+    body.radiuses = [...r];
   }
   return body;
 }

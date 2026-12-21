@@ -41,6 +41,9 @@ import { FuelWatch, fetchStations, fetchNearby, createNearbyCache, describeDirec
 import { sendSignal, SignalInbox, signalById, SIGNAL_GAP_MS } from '../signals.js';
 import { openVoiceSheet } from './voiceSheet.js';
 import { openNearbyFuelSheet } from './nearbyFuelSheet.js';
+import { openRouteOptionsSheet } from './routeOptionsSheet.js';
+import { searchOptions, verifyChoice, pickVia, nearestOnPath } from '../routeoptions.js';
+import { ROUTE_OPTIONS } from '../route-options-config.js';
 import { trafficAvailable, trafficLayerOptions, TrafficHealth } from '../traffic.js';
 import { navigate } from '../router.js';
 
@@ -101,6 +104,8 @@ export function touringView(roomId) {
     didInitialFit: false,
     firstDestSnapshot: true,
     viaPick: false,             // next tap on the map adds a stop on the way (leader only)
+    canPickRoute: false,        // the "Pilih rute" menu row: only with a destination, and only for who may change it
+    routeOptions: { active: false, sheet: null, candidates: [], selectedId: null, ctl: null, from: null, base: null, cache: new Map(), area: null, sizeIndex: 1, pick: false, busy: false, lastArea: null },
     firstMembersSnapshot: true
   };
 
@@ -178,6 +183,7 @@ export function touringView(roomId) {
       onToggleMenu: () => { state.menuOpen = !state.menuOpen; state.quickOpen = false; render(); },
       onFuel: onToggleFuel,
       onNearbyFuel: openNearbyFuel,
+      onRouteOptions: openRouteOptions,
       trafficAvailable: trafficAvailable(),
       onTraffic: onToggleTraffic,
       onQuick: () => { state.quickOpen = true; render(); },
@@ -319,6 +325,7 @@ export function touringView(roomId) {
     // controls
     els.btnLocate.setAttribute('aria-pressed', String(state.following));
     map.setFollow(state.following && state.myFix ? uid : null);
+    state.canPickRoute = canPickRoute();
     mapMenu.sync(state);
     els.legend.hidden = !state.legendOpen;
 
@@ -447,6 +454,11 @@ export function touringView(roomId) {
     if (state.publishNote) items.push(banner('publish', 'danger', 'alert', state.publishNote));
     if (state.tileProblem) items.push(banner('tiles', 'warning', 'wifi', 'Map tiles are not loading. Positions are still accurate.'));
     if (state.destNotice) items.push(banner('destnotice', 'success', 'flag', state.destNotice.text, { dismissible: true }));
+    if (ro().pick) {
+      items.unshift(h('div', { class: 'banner banner--info', role: 'status' }, icon('route'),
+        h('div', { class: 'banner__body' }, h('strong', {}, 'Tap garis rute di bagian yang mau dihindari. '), 'Lingkarannya muncul di situ, lalu pilih ukurannya.'),
+        h('button', { class: 'btn btn--sm', type: 'button', onclick: () => { ro().pick = false; showRouteSheet(); render(); } }, 'Batal')));
+    }
     if (state.viaPick) {
       items.unshift(h('div', { class: 'banner banner--info', role: 'status' }, icon('route'),
         h('div', { class: 'banner__body' }, h('strong', {}, 'Tap peta di jalan non-tol. '), `Jadi titik lewat ${currentVia().length + 1} dari ${maxVia()}; rute semua rider lewat situ.`),
@@ -763,6 +775,144 @@ export function touringView(roomId) {
     });
   }
 
+  /* ------------------------------------------------- pilih rute (route options for the owner) */
+  const ro = () => state.routeOptions;
+  const canPickRoute = () => !!state.destination && canEditDestination();
+  const roStatusFor = (reason) => (reason === 'none' ? 'empty' : !reason || reason === 'aborted' ? 'ready' : reason);
+
+  /** Candidate lines and the avoid circle on whichever map is showing (also replayed after a 2D/3D switch). */
+  function roMapSync() {
+    const r = ro();
+    map?.setCandidateRoutes?.(r.candidates.map((c) => ({ id: c.id, coords: c.route.coords, color: c.color })), r.selectedId);
+    map?.setAvoidArea?.(r.area);
+  }
+
+  function showRouteSheet(avoid) {
+    const r = ro();
+    r.sheet = openRouteOptionsSheet({
+      candidates: r.candidates, selectedId: r.selectedId, avoid: avoid || { visible: false, sizeIndex: r.sizeIndex },
+      mapsLink: (c) => externalNavLinks({ ...state.destination, via: pickVia(c.route, r.base || r.candidates[0]?.route, { max: maxVia(), minSpreadM: ROUTE_OPTIONS.viaSpreadM }) }).google,
+      onSelect: (id) => { r.selectedId = id; roMapSync(); },
+      onChoose: chooseRoute,
+      onAvoidStart: startAvoidPick,
+      onAvoidSize: (i) => { r.sizeIndex = i; if (r.area) { r.area = { ...r.area, radiusM: ROUTE_OPTIONS.avoidRadiiM[i] }; roMapSync(); } },
+      onAvoidSearch: () => runRouteSearch(r.area),
+      onAvoidCancel: () => { r.area = null; roMapSync(); r.sheet?.setAvoidControls(false, r.sizeIndex); },
+      onRetry: () => runRouteSearch(r.lastArea),
+      onClose: (reason) => { r.sheet = null; if (reason === 'avoid' || !r.active) return; closeRouteOptions(); }
+    });
+  }
+
+  function openRouteOptions() {
+    const r = ro();
+    if (!canPickRoute() || r.active) return;
+    const fix = state.myFix;
+    if (!fix || !Number.isFinite(fix.latitude) || !Number.isFinite(fix.longitude)) { toast('Belum ada posisi GPS. Tunggu sampai titik lo muncul di peta.', { type: 'info' }); return; }
+    state.menuOpen = false; state.quickOpen = false; state.viaPick = false;
+    Object.assign(r, { active: true, candidates: [], selectedId: null, base: null, area: null, pick: false, busy: false, lastArea: null, sizeIndex: 1, cache: new Map(),
+      from: { latitude: fix.latitude, longitude: fix.longitude } });         // frozen: the search is about where the rider was when it began
+    map?.setRouteDim?.(true);
+    render();
+    showRouteSheet();
+    runRouteSearch(null);
+  }
+
+  /** One search (the first one, or "cari jalan lain" around an area). Results arrive one by one. */
+  async function runRouteSearch(area, retried = false) {
+    const r = ro();
+    r.ctl?.abort();
+    const ctl = new AbortController();
+    r.ctl = ctl; r.lastArea = area; r.busy = true;
+    const before = r.candidates.length;
+    r.sheet?.setStatus('loading');
+    if (area) r.sheet?.setAvoidControls(false, r.sizeIndex);
+    const res = await searchOptions({
+      from: r.from, to: state.destination, signal: ctl.signal, cache: r.cache, existing: [...r.candidates], avoid: area,
+      onCandidate: (c) => {
+        c.color = ROUTE_OPTIONS.colors[r.candidates.length % ROUTE_OPTIONS.colors.length];
+        r.candidates.push(c);
+        r.sheet?.addCandidate(c);
+        if (!r.selectedId) { r.selectedId = c.id; r.sheet?.select(c.id); }
+        r.sheet?.setProgress(r.candidates.length - before, ROUTE_OPTIONS.maxCandidates);
+        roMapSync();
+      }
+    });
+    if (r.ctl !== ctl || ctl.signal.aborted) return;                          // closed or replaced meanwhile
+    if (res.base) r.base = res.base;
+    if (res.reason === 'polygon-rejected' && area && !retried && r.sizeIndex > 0) {      // the router refused that size: one step smaller, once
+      r.sizeIndex -= 1;
+      r.area = { ...area, radiusM: ROUTE_OPTIONS.avoidRadiiM[r.sizeIndex] };
+      roMapSync();
+      return runRouteSearch(r.area, true);
+    }
+    r.busy = false; r.ctl = null;
+    if (area) { r.area = null; roMapSync(); }
+    r.sheet?.setStatus(roStatusFor(res.reason));
+  }
+
+  /** "Hindari bagian ini": the sheet is modal, so it closes while the owner taps the route, then comes back with everything. */
+  function startAvoidPick() {
+    const r = ro();
+    if (!r.candidates.length) return;
+    r.pick = true;
+    r.sheet?.close('avoid');
+    render();
+  }
+
+  function handleAvoidTap(ll) {
+    const r = ro();
+    const sel = r.candidates.find((c) => c.id === r.selectedId) || r.candidates[0];
+    const hit = sel && nearestOnPath(sel.route.coords, { latitude: ll.lat, longitude: ll.lng });
+    if (!hit || hit.distanceM > ROUTE_OPTIONS.avoidTapMaxM) { toast('Tap dekat garis rute yang dipilih.', { type: 'info' }); return; }
+    r.pick = false;
+    r.area = { center: hit.point, radiusM: ROUTE_OPTIONS.avoidRadiiM[r.sizeIndex] };
+    roMapSync();
+    showRouteSheet({ visible: true, sizeIndex: r.sizeIndex });
+    render();
+  }
+
+  /** "Pakai rute ini": recomputed from where the rider is NOW, scanned for toll AGAIN, and only then saved as stops for everyone. */
+  async function chooseRoute(id) {
+    const r = ro();
+    const cand = r.candidates.find((c) => c.id === id);
+    if (!cand || r.busy) return;
+    r.busy = true;
+    r.sheet?.setStatus('checking');
+    const fix = state.myFix;
+    const from = fix && Number.isFinite(fix.latitude) && Number.isFinite(fix.longitude) ? { latitude: fix.latitude, longitude: fix.longitude } : r.from;
+    const v = await verifyChoice({ from, to: state.destination, candidate: cand, base: r.base || r.candidates[0].route });
+    r.busy = false;
+    if (!r.active) return;                                                    // closed while checking
+    if (!v.ok) {
+      if (v.reason === 'toll') {
+        r.candidates = r.candidates.filter((c) => c.id !== id);
+        if (r.selectedId === id) r.selectedId = null;
+        r.sheet?.removeCandidate(id);
+        roMapSync();
+        toast('Rute itu ternyata kena tol, jadi tidak dipakai.', { type: 'error' });
+      } else toast(v.reason === 'no-route' ? 'Router tidak menemukan jalur itu.' : 'Router sedang sibuk. Coba lagi sebentar lagi.', { type: 'error' });
+      r.sheet?.setStatus('ready');
+      return;
+    }
+    try { await saveVia(roomId, uid, v.via); } catch (e) { viaSaveFailed(e); r.sheet?.setStatus('ready'); return; }
+    toast(v.similarity < ROUTE_OPTIONS.similarityWarn ? `Rute dipakai. Kemiripan ${Math.round(v.similarity * 100)}%: jalurnya bisa agak beda dari yang di peta.` : 'Rute dipakai. Semua rider menghitung ulang.', { type: 'success' });
+    closeRouteOptions();
+  }
+
+  function closeRouteOptions() {
+    const r = ro();
+    if (!r.active) return;
+    r.active = false;                                                         // first: the sheet's own onClose then does nothing
+    r.ctl?.abort(); r.ctl = null;
+    const sheet = r.sheet; r.sheet = null; sheet?.close('done');
+    Object.assign(r, { candidates: [], selectedId: null, base: null, area: null, pick: false, busy: false, from: null, lastArea: null, cache: new Map(), sizeIndex: 1 });
+    map?.setCandidateRoutes?.([], null); map?.setAvoidArea?.(null);
+    map?.setRouteDim?.(!!state.route?.rerouting || !!state.route?.route?.blockedClasses?.length);
+    render();
+  }
+
+  function teardownRouteOptions() { const r = ro(); r.active = false; r.ctl?.abort(); r.sheet?.close('done'); r.sheet = null; }
+
   /* ------------------------------------------------- stops on the way (titik lewat) */
   const maxVia = () => MAP_CONFIG.routing.maxVia ?? 3;
   const currentVia = () => normalizeVia(state.destination?.via);
@@ -1068,7 +1218,7 @@ export function touringView(roomId) {
     const msg = reason === 'deleted' ? 'This room was deleted by its owner.'
       : reason === 'removed' ? 'You were removed from this room.'
         : 'You do not have access to this room. Join with an invite code from the dashboard.';
-    destPanel?.close(); roomSheet?.close(); gpsSheet?.close(); nearbySheet?.close(); clearTimeout(nearbyTimer); clearInterval(trafficTimer);
+    destPanel?.close(); roomSheet?.close(); gpsSheet?.close(); nearbySheet?.close(); clearTimeout(nearbyTimer); clearInterval(trafficTimer); teardownRouteOptions();
     voice?.destroy();
     mountInto(els.root, h('div', { class: 'auth-shell' }, h('div', { class: 'card' },
       h('h1', {}, 'Room unavailable'),
@@ -1085,6 +1235,7 @@ export function touringView(roomId) {
       onNearbyClick,
       onMapClick: (ll) => {
         if (state.menuOpen) { state.menuOpen = false; state.quickOpen = false; render(); return; }
+        if (ro().pick) { handleAvoidTap(ll); return; }
         if (state.viaPick) { addViaPoint(ll); return; }
         if (destPanel && destPanel.handleMapClick(ll)) return;
         if (state.selectedUid) selectRider(null);
@@ -1112,8 +1263,9 @@ export function touringView(roomId) {
     map.setRoute(state.route?.route?.coords || null);
     map.setOtherRoute(state.otherRoute?.route?.coords || null);
     map.setRouteVisible(state.routeVisible);
-    map.setRouteDim(!!state.route?.rerouting || !!state.route?.route?.blockedClasses?.length);
+    map.setRouteDim(!!state.route?.rerouting || !!state.route?.route?.blockedClasses?.length || ro().active);
     drawRouteExtras();
+    roMapSync();
     map.setTerrain?.(state.terrain);
     map.setSkin?.(state.skin);
     applyTraffic();
@@ -1288,7 +1440,7 @@ export function touringView(roomId) {
           else if (!state.destination) { lastDrawnRoute = null; map.setRoute(null); map.setTollSpans?.([]); if (lastFuelRoute) { lastFuelRoute = null; fuelWatch?.setRoute(null); } }
           // faded while re-routing, or when the route touches a toll road (not usable for a motorcycle)
           const tolled = !!rs.route?.blockedClasses?.length;
-          map.setRouteDim(!!rs.rerouting || tolled);
+          map.setRouteDim(!!rs.rerouting || tolled || ro().active);
           if (tolled && rs.route !== lastTollWarned) { lastTollWarned = rs.route; vibrate('toll'); sayIf(voiceLines.toll(), { urgent: true, key: 'toll' }); }
           render();
         }
@@ -1405,6 +1557,7 @@ export function touringView(roomId) {
           const changed = !viaChanged && JSON.stringify([dest?.latitude, dest?.longitude, dest?.updatedAt]) !== JSON.stringify([prev?.latitude, prev?.longitude, prev?.updatedAt]);
           state.destination = dest;
           routeManager?.setDestination(dest);
+          if (ro().active && (!dest || !sameSpot || !canEditDestination())) closeRouteOptions();     // a new or cleared destination ends the options
           if (!dest) { map?.setRoute(null); clearOtherRoute(); }
           if (!dest || !canEditDestination()) state.viaPick = false;
           map?.setViaPoints?.(normalizeVia(dest?.via));
@@ -1438,6 +1591,7 @@ export function touringView(roomId) {
       roomSheet?.close();
       gpsSheet?.close();
       nearbySheet?.close();
+      teardownRouteOptions();
       clearTimeout(nearbyTimer); clearInterval(trafficTimer);
       clearOtherRoute();
       await Promise.allSettled([voice?.destroy(), stopSharing()]);
